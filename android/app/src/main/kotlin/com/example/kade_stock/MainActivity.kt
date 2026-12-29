@@ -1,4 +1,4 @@
-package com.example.kade_stock
+package com.example.kade_naya
 
 import io.flutter.embedding.android.FlutterActivity
 
