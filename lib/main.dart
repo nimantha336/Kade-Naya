@@ -38,6 +38,8 @@ class Customer {
     this.note,
     required this.balance,
   });
+
+  bool get isSettled => balance <= 0;
 }
 
 class CreditEntry {
@@ -118,6 +120,31 @@ class NayaDB {
       'phone': phone?.trim().isEmpty == true ? null : phone?.trim(),
       'note': note?.trim().isEmpty == true ? null : note?.trim(),
     });
+  }
+
+  Future<int> updateCustomer({
+    required int id,
+    required String name,
+    String? phone,
+    String? note,
+  }) async {
+    final db = await database;
+    return db.update(
+      'customers',
+      {
+        'name': name.trim(),
+        'phone': phone?.trim().isEmpty == true ? null : phone?.trim(),
+        'note': note?.trim().isEmpty == true ? null : note?.trim(),
+      },
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  Future<int> deleteCustomer(int id) async {
+    final db = await database;
+    await db.delete('credit_entries', where: 'customer_id = ?', whereArgs: [id]);
+    return db.delete('customers', where: 'id = ?', whereArgs: [id]);
   }
 
   Future<int> addEntry({
@@ -260,6 +287,89 @@ class _CustomerListPageState extends State<CustomerListPage> {
     await _load();
   }
 
+  Future<void> _showEditCustomerDialog(Customer c) async {
+    final nameCtrl = TextEditingController(text: c.name);
+    final phoneCtrl = TextEditingController(text: c.phone ?? '');
+    final noteCtrl = TextEditingController(text: c.note ?? '');
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Edit Customer'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: nameCtrl,
+              decoration: const InputDecoration(labelText: 'Name'),
+            ),
+            TextField(
+              controller: phoneCtrl,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(labelText: 'Phone (optional)'),
+            ),
+            TextField(
+              controller: noteCtrl,
+              decoration: const InputDecoration(labelText: 'Note (optional)'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Update'),
+          ),
+        ],
+      ),
+    );
+
+    if (saved != true || nameCtrl.text.trim().isEmpty) return;
+    await NayaDB.instance.updateCustomer(
+      id: c.id,
+      name: nameCtrl.text,
+      phone: phoneCtrl.text,
+      note: noteCtrl.text,
+    );
+    await _load();
+  }
+
+  Future<void> _confirmDeleteCustomer(
+    Customer c, {
+    bool settledPrompt = false,
+  }) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(settledPrompt ? 'Settled Customer' : 'Delete Customer'),
+        content: Text(
+          settledPrompt
+              ? '${c.name} සම්පූර්ණ payment එක කරලා තියෙනවා (✓). Customer ව list එකෙන් remove කරන්නද?'
+              : '${c.name} delete කරන්න විශ්වාසද? (Entries සියල්ල මැකෙයි)',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Keep'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+
+    if (ok == true) {
+      await NayaDB.instance.deleteCustomer(c.id);
+      await _load();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final totalDebt = _customers.fold<double>(
@@ -308,25 +418,85 @@ class _CustomerListPageState extends State<CustomerListPage> {
                           itemBuilder: (ctx, i) {
                             final c = _customers[i];
                             final isDebt = c.balance > 0;
+                            final isSettled = c.isSettled;
+
                             return ListTile(
-                              title: Text(c.name),
+                              leading: isSettled
+                                  ? const Icon(
+                                      Icons.check_circle,
+                                      color: Colors.green,
+                                    )
+                                  : const Icon(
+                                      Icons.account_circle_outlined,
+                                    ),
+                              title: Row(
+                                children: [
+                                  Expanded(child: Text(c.name)),
+                                  if (isSettled)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: Colors.green.shade50,
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(color: Colors.green),
+                                      ),
+                                      child: const Text(
+                                        '✓ Paid',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          color: Colors.green,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
                               subtitle: Text(
                                 [
                                   if (c.phone != null) c.phone!,
                                   if (c.note != null) c.note!,
                                 ].join(' • '),
                               ),
-                              trailing: Text(
-                                'Rs. ${c.balance.toStringAsFixed(2)}',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  color: isDebt
-                                      ? Colors.red.shade700
-                                      : Colors.green.shade700,
-                                ),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    'Rs. ${c.balance.toStringAsFixed(2)}',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: isDebt
+                                          ? Colors.red.shade700
+                                          : Colors.green.shade700,
+                                    ),
+                                  ),
+                                  PopupMenuButton<String>(
+                                    onSelected: (value) async {
+                                      if (value == 'edit') {
+                                        await _showEditCustomerDialog(c);
+                                      } else if (value == 'delete') {
+                                        await _confirmDeleteCustomer(c);
+                                      }
+                                    },
+                                    itemBuilder: (_) => const [
+                                      PopupMenuItem(
+                                        value: 'edit',
+                                        child: Text('Edit'),
+                                      ),
+                                      PopupMenuItem(
+                                        value: 'delete',
+                                        child: Text(
+                                          'Delete',
+                                          style: TextStyle(color: Colors.red),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
                               ),
                               onTap: () async {
-                                await Navigator.push(
+                                final result = await Navigator.push<bool>(
                                   context,
                                   MaterialPageRoute(
                                     builder: (_) =>
@@ -334,6 +504,30 @@ class _CustomerListPageState extends State<CustomerListPage> {
                                   ),
                                 );
                                 await _load();
+                                if (!mounted) return;
+                                if (result == true) {
+                                  final refreshed = _customers.where(
+                                    (item) => item.id == c.id,
+                                  );
+                                  if (refreshed.isNotEmpty &&
+                                      refreshed.first.isSettled) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          '${c.name} සම්පූර්ණ payment එක කරලා (✓). Remove කරන්නද?',
+                                        ),
+                                        action: SnackBarAction(
+                                          label: 'Remove',
+                                          onPressed: () =>
+                                              _confirmDeleteCustomer(
+                                            refreshed.first,
+                                            settledPrompt: true,
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  }
+                                }
                               },
                             );
                           },
@@ -357,6 +551,7 @@ class _CustomerDetailPageState extends State<CustomerDetailPage> {
   List<CreditEntry> _entries = [];
   double _balance = 0;
   bool _loading = true;
+  bool _settledNow = false;
 
   @override
   void initState() {
@@ -473,85 +668,123 @@ class _CustomerDetailPageState extends State<CustomerDetailPage> {
       date: selectedDate,
     );
     await _refresh();
+
+    if (!isCredit && _balance <= 0 && mounted) {
+      _settledNow = true;
+      final remove = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Full Payment Completed ✓'),
+          content: Text(
+            '${widget.customer.name} ගේ ණය සම්පූර්ණයෙන් ගෙවලා ඉවරයි. Customer ව remove කරන්නද?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Keep (✓)'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.red),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Remove'),
+            ),
+          ],
+        ),
+      );
+      if (remove == true) {
+        await NayaDB.instance.deleteCustomer(widget.customer.id);
+        if (mounted) Navigator.pop(context, false);
+      }
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: Text(widget.customer.name)),
-      body: Column(
-        children: [
-          Card(
-            margin: const EdgeInsets.all(12),
-            child: ListTile(
-              title: const Text('Current Balance'),
-              trailing: Text(
-                'Rs. ${_balance.toStringAsFixed(2)}',
-                style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.bold,
-                      color: _balance > 0
-                          ? Colors.red.shade700
-                          : Colors.green.shade700,
-                    ),
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) Navigator.pop(context, _settledNow);
+      },
+      child: Scaffold(
+        appBar: AppBar(title: Text(widget.customer.name)),
+        body: Column(
+          children: [
+            Card(
+              margin: const EdgeInsets.all(12),
+              child: ListTile(
+                leading: _balance <= 0
+                    ? const Icon(Icons.check_circle, color: Colors.green)
+                    : null,
+                title: const Text('Current Balance'),
+                trailing: Text(
+                  'Rs. ${_balance.toStringAsFixed(2)}',
+                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.bold,
+                        color: _balance > 0
+                            ? Colors.red.shade700
+                            : Colors.green.shade700,
+                      ),
+                ),
               ),
             ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Row(
-              children: [
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: () => _addEntry('credit'),
-                    icon: const Icon(Icons.add),
-                    label: const Text('Add Naya'),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: () => _addEntry('credit'),
+                      icon: const Icon(Icons.add),
+                      label: const Text('Add Naya'),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: () => _addEntry('payment'),
-                    icon: const Icon(Icons.payments),
-                    label: const Text('Payment'),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () => _addEntry('payment'),
+                      icon: const Icon(Icons.payments),
+                      label: const Text('Payment'),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-          const SizedBox(height: 8),
-          Expanded(
-            child: _loading
-                ? const Center(child: CircularProgressIndicator())
-                : _entries.isEmpty
-                    ? const Center(child: Text('No entries yet'))
-                    : ListView.separated(
-                        itemCount: _entries.length,
-                        separatorBuilder: (_, __) => const Divider(height: 1),
-                        itemBuilder: (ctx, i) {
-                          final e = _entries[i];
-                          final isCredit = e.type == 'credit';
-                          final dateShort = _fmtDate(e.createdAt);
-                          return ListTile(
-                            title: Text(
-                              '${isCredit ? '+' : '-'} Rs. ${e.amount.toStringAsFixed(2)}',
-                              style: TextStyle(
-                                fontWeight: FontWeight.bold,
-                                color: isCredit
-                                    ? Colors.red.shade700
-                                    : Colors.green.shade700,
+            const SizedBox(height: 8),
+            Expanded(
+              child: _loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : _entries.isEmpty
+                      ? const Center(child: Text('No entries yet'))
+                      : ListView.separated(
+                          itemCount: _entries.length,
+                          separatorBuilder: (_, __) => const Divider(height: 1),
+                          itemBuilder: (ctx, i) {
+                            final e = _entries[i];
+                            final isCredit = e.type == 'credit';
+                            final dateShort = _fmtDate(e.createdAt);
+                            return ListTile(
+                              title: Text(
+                                '${isCredit ? '+' : '-'} Rs. ${e.amount.toStringAsFixed(2)}',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  color: isCredit
+                                      ? Colors.red.shade700
+                                      : Colors.green.shade700,
+                                ),
                               ),
-                            ),
-                            subtitle: Text(
-                              [
-                                if (e.note != null && e.note!.isNotEmpty) e.note!,
-                                'Date: $dateShort',
-                              ].join(' • '),
-                            ),
-                          );
-                        },
-                      ),
-          ),
-        ],
+                              subtitle: Text(
+                                [
+                                  if (e.note != null && e.note!.isNotEmpty)
+                                    e.note!,
+                                  'Date: $dateShort',
+                                ].join(' • '),
+                              ),
+                            );
+                          },
+                        ),
+            ),
+          ],
+        ),
       ),
     );
   }
